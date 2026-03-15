@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en" class="h-full">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vodafone MRN Hub (Improved)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="h-full bg-slate-950 text-slate-100">
+  <main class="max-w-6xl mx-auto px-4 py-6 space-y-4">
+    <header class="rounded-xl border border-slate-800 bg-slate-900 p-4">
+      <h1 class="text-2xl font-black">Vodafone MRN Hub (Improved)</h1>
+      <p class="text-xs text-slate-400">This version applies 3 upgrades: external data loading, row validation, and safe CSV export escaping.</p>
+    </header>
+
+    <section class="grid grid-cols-1 md:grid-cols-3 gap-3">
+      <input id="siteId" class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm" placeholder="Site ID (e.g. EGA001)" />
+      <input id="search" class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm" placeholder="Search material or description" />
+      <div class="flex gap-2">
+        <button id="exportBtn" class="flex-1 rounded-lg bg-red-600 px-3 py-2 text-xs font-black uppercase">Export CSV</button>
+        <button id="clearBtn" class="flex-1 rounded-lg border border-slate-600 px-3 py-2 text-xs font-black uppercase">Clear</button>
+      </div>
+    </section>
+
+    <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <article class="rounded-xl border border-slate-800 overflow-hidden">
+        <div class="bg-slate-900 px-4 py-2 text-xs font-bold uppercase">Catalog</div>
+        <div class="max-h-[420px] overflow-auto">
+          <table class="w-full text-xs">
+            <thead class="sticky top-0 bg-slate-900 text-slate-400">
+              <tr><th class="p-2 text-left">Material</th><th class="p-2 text-left">Description</th><th class="p-2">Qty</th></tr>
+            </thead>
+            <tbody id="catalogBody"></tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="rounded-xl border border-slate-800 overflow-hidden">
+        <div class="bg-slate-900 px-4 py-2 text-xs font-bold uppercase">MRN Draft</div>
+        <div class="max-h-[420px] overflow-auto">
+          <table class="w-full text-xs">
+            <thead class="sticky top-0 bg-slate-900 text-slate-400">
+              <tr><th class="p-2 text-left">Site</th><th class="p-2 text-left">Material</th><th class="p-2">Qty</th><th class="p-2">Del</th></tr>
+            </thead>
+            <tbody id="draftBody"></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <p id="status" class="text-xs text-slate-300"></p>
+  </main>
+
+<script>
+  const state = { catalog: [], filtered: [], draft: [] };
+
+  const isMeterMaterial = (row) => {
+    const desc = (row.description || '').toLowerCase();
+    return row.materialNumber === '301205784' || row.materialNumber === '301712390' || row.materialNumber === '301843122' || desc.includes('meter');
+  };
+
+  const csvEscape = (value) => {
+    const raw = String(value ?? '');
+    return `"${raw.replace(/"/g, '""')}"`;
+  };
+
+  async function loadCatalog() {
+    const res = await fetch('/tools/data/materials.sample.json');
+    state.catalog = await res.json();
+    state.filtered = [...state.catalog];
+    renderCatalog();
+    setStatus(`Loaded ${state.catalog.length} materials from JSON file.`);
+  }
+
+  function setStatus(msg, isError = false) {
+    const el = document.getElementById('status');
+    el.textContent = msg;
+    el.className = `text-xs ${isError ? 'text-red-400' : 'text-emerald-400'}`;
+  }
+
+  function renderCatalog() {
+    const body = document.getElementById('catalogBody');
+    body.innerHTML = '';
+    state.filtered.forEach((row) => {
+      const tr = document.createElement('tr');
+      tr.className = 'border-t border-slate-800 hover:bg-slate-900/70 cursor-pointer';
+      tr.onclick = () => addToDraft(row);
+      tr.innerHTML = `<td class="p-2 font-bold text-red-400">${row.materialNumber}</td><td class="p-2">${row.description}</td><td class="p-2 text-center">${row.defaultQty}</td>`;
+      body.appendChild(tr);
+    });
+  }
+
+  function renderDraft() {
+    const body = document.getElementById('draftBody');
+    body.innerHTML = '';
+    state.draft.forEach((row, idx) => {
+      const tr = document.createElement('tr');
+      tr.className = 'border-t border-slate-800';
+      tr.innerHTML = `
+        <td class="p-2"><input class="w-24 rounded bg-slate-900 border border-slate-700 px-2 py-1" value="${row.siteId}" onchange="updateRow(${idx}, 'siteId', this.value)" /></td>
+        <td class="p-2"><span class="font-bold">${row.materialNumber}</span><br><span class="text-slate-400">${row.description}</span></td>
+        <td class="p-2"><input type="number" min="1" class="w-16 rounded bg-slate-900 border border-slate-700 px-2 py-1 text-center" value="${row.defaultQty}" onchange="updateRow(${idx}, 'defaultQty', this.value)" /></td>
+        <td class="p-2 text-center"><button class="text-red-400" onclick="removeRow(${idx})">✕</button></td>`;
+      body.appendChild(tr);
+    });
+  }
+
+  function addToDraft(row) {
+    const siteId = (document.getElementById('siteId').value || 'TBD').trim().toUpperCase();
+    state.draft.push({ ...row, siteId, uom: isMeterMaterial(row) ? 'M' : 'EA' });
+    renderDraft();
+  }
+
+  function updateRow(idx, key, value) {
+    if (key === 'defaultQty') value = Number(value);
+    state.draft[idx][key] = value;
+  }
+
+  function removeRow(idx) { state.draft.splice(idx, 1); renderDraft(); }
+
+  function validateDraftRows() {
+    const errors = [];
+    state.draft.forEach((r, i) => {
+      if (!r.siteId || !r.siteId.trim()) errors.push(`Row ${i + 1}: Site ID is required.`);
+      if (!Number.isFinite(Number(r.defaultQty)) || Number(r.defaultQty) <= 0) errors.push(`Row ${i + 1}: Qty must be > 0.`);
+      if (!r.materialNumber) errors.push(`Row ${i + 1}: Material number is required.`);
+    });
+    return errors;
+  }
+
+  function exportCsv() {
+    const errors = validateDraftRows();
+    if (errors.length) return setStatus(errors[0], true);
+    if (!state.draft.length) return setStatus('Draft is empty.', true);
+
+    const headers = ['Seq', 'Site', 'Material', 'Description', 'Qty', 'UoM'];
+    const lines = [headers.map(csvEscape).join(',')];
+    state.draft.forEach((r, idx) => {
+      lines.push([idx + 1, r.siteId, r.materialNumber, r.description, r.defaultQty, r.uom].map(csvEscape).join(','));
+    });
+
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `vodafone_mrn_${Date.now()}.csv`;
+    a.click();
+    setStatus(`Exported ${state.draft.length} rows.`);
+  }
+
+  document.getElementById('search').addEventListener('input', (e) => {
+    const term = e.target.value.toLowerCase();
+    state.filtered = state.catalog.filter((r) =>
+      r.materialNumber.toLowerCase().includes(term)
+      || (r.description || '').toLowerCase().includes(term)
+      || (r.block || '').toLowerCase().includes(term)
+      || (r.band || '').toLowerCase().includes(term)
+    );
+    renderCatalog();
+  });
+
+  document.getElementById('exportBtn').addEventListener('click', exportCsv);
+  document.getElementById('clearBtn').addEventListener('click', () => { state.draft = []; renderDraft(); setStatus('Draft cleared.'); });
+
+  loadCatalog().catch(() => setStatus('Failed to load JSON catalog.', true));
+</script>
+</body>
+</html>
